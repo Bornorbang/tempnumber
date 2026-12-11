@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { downloadReport } from "@/lib/download-report";
 
 type LedgerRow = {
   type: "credit" | "debit";
@@ -29,6 +30,8 @@ export default function AdminWalletHistoryPage() {
   const [totalCredits, setTotalCredits] = useState(0);
   const [totalDebits, setTotalDebits]   = useState(0);
   const [loading, setLoading]           = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [search, setSearch]             = useState("");
   const [typeFilter, setTypeFilter]     = useState<"" | "credit" | "debit">("");
   const [sourceFilter, setSourceFilter] = useState<"" | "topup" | "adjustment">("");
@@ -76,6 +79,19 @@ export default function AdminWalletHistoryPage() {
   function clearDates() { setDateFrom(""); setDateTo(""); setPage(0); load(search, typeFilter, sourceFilter, "", "", 0); }
   function goToPage(p: number) { setPage(p); load(search, typeFilter, sourceFilter, dateFrom, dateTo, p); }
 
+  async function downloadPdf() {
+    setExporting(true); setExportError("");
+    try {
+      const qs = new URLSearchParams({ search, type: typeFilter, source: sourceFilter, date_from: dateFrom, date_to: dateTo, export: "1" });
+      const response = await fetch(`/api/admin/wallet-ledger?${qs}`, { headers: { Authorization: `Bearer ${getToken()}` }, cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok || !Array.isArray(data.rows)) throw new Error(data.error || "Unable to download wallet history.");
+      downloadReport("Wallet Ledger", [`Search: ${search || "All"}`, `Type: ${typeFilter || "All"}`, `Source: ${sourceFilter || "All"}`, `From: ${dateFrom || "Any"}`, `To: ${dateTo || "Any"}`],
+        (data.rows as LedgerRow[]).map((r) => [r.user_name, `Email: ${r.user_email} | Service: ${r.service}`, `Type: ${r.type} | Source: ${r.source} | Amount: ${r.type === "credit" ? "+" : "-"}NGN ${Number(r.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })} | Date: ${formatDate(r.event_at)}`]), "wallet-ledger.pdf");
+    } catch (error) { setExportError(error instanceof Error ? error.message : "Unable to download wallet history."); }
+    finally { setExporting(false); }
+  }
+
   return (
     <div className="space-y-6 max-w-6xl">
       {/* Header */}
@@ -91,6 +107,7 @@ export default function AdminWalletHistoryPage() {
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <button type="button" onClick={downloadPdf} disabled={exporting} className="rounded-xl bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-500 disabled:opacity-50">{exporting ? "Preparing PDF?" : "Download PDF"}</button>
           {/* Type filter pills */}
           <div className="flex rounded-xl overflow-hidden border border-[var(--border-color)] text-xs font-medium">
             {(["", "credit", "debit"] as const).map((v) => (
@@ -150,6 +167,7 @@ export default function AdminWalletHistoryPage() {
         </div>
       </div>
 
+      {exportError && <p role="alert" className="text-sm text-red-400">{exportError}</p>}
       {/* Table */}
       <div className="bg-[var(--bg-card)] border border-[var(--border-color)] rounded-2xl overflow-hidden">
         {/* Desktop header */}

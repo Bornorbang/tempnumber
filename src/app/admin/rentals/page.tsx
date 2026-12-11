@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { downloadReport } from "@/lib/download-report";
 
 type RentalRow = {
   id: number; user_id: number; user_name: string; user_email: string;
@@ -24,27 +25,45 @@ export default function AdminRentalsPage() {
   const [rows, setRows]       = useState<RentalRow[]>([]);
   const [total, setTotal]     = useState(0);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [search, setSearch]   = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [numberType, setNumberType] = useState("");
+  const requestId = useRef(0);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
   function getToken() { return localStorage.getItem("tn_token") ?? ""; }
 
-  const load = useCallback((q = "", status = "", from = "", to = "") => {
+  const load = useCallback((q = "", status = "", from = "", to = "", type = "") => {
+    const id = ++requestId.current;
     setLoading(true);
-    const qs = new URLSearchParams({ search: q, status, date_from: from, date_to: to, limit: "200" }).toString();
+    const qs = new URLSearchParams({ search: q, status, date_from: from, date_to: to, number_type: type, limit: "200" }).toString();
     fetch(`/api/admin/rentals?${qs}`, { headers: { Authorization: `Bearer ${getToken()}` } })
       .then((r) => r.json())
-      .then((data) => { setRows(data.rows ?? []); setTotal(data.total ?? 0); })
+      .then((data) => { if (id === requestId.current) { setRows(data.rows ?? []); setTotal(data.total ?? 0); } })
       .catch(() => {})
-      .finally(() => setLoading(false));
+      .finally(() => { if (id === requestId.current) setLoading(false); });
   }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => load(), 0);
     return () => clearTimeout(timer);
   }, [load]);
+
+  async function downloadPdf() {
+    setExporting(true); setExportError("");
+    try {
+      const qs = new URLSearchParams({ search, status: statusFilter, date_from: dateFrom, date_to: dateTo, number_type: numberType, export: "1" });
+      const response = await fetch(`/api/admin/rentals?${qs}`, { headers: { Authorization: `Bearer ${getToken()}` }, cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok || !Array.isArray(data.rows)) throw new Error(data.error || "Unable to download rentals.");
+      downloadReport("Rental History", [`Search: ${search || "All"}`, `Status: ${statusFilter || "All"}`, `Numbers: ${numberType || "All"}`, `From: ${dateFrom || "Any"}`, `To: ${dateTo || "Any"}`],
+        (data.rows as RentalRow[]).map((r) => [r.user_name, `Email: ${r.user_email} | Number: ${r.number}`, `Service: ${r.service_name} | Country: ${r.country || "?"} | Type: ${r.source === "fivesim" ? "Global" : "USA"}`, `Price: NGN ${Number(r.price_ngn).toLocaleString("en-NG", { minimumFractionDigits: 2 })} | Status: ${r.status} | Date: ${formatDate(r.rented_at)}`, ...(r.sms_code ? [`Code: ${r.sms_code}`] : [])]), "rental-history.pdf");
+    } catch (error) { setExportError(error instanceof Error ? error.message : "Unable to download rentals."); }
+    finally { setExporting(false); }
+  }
 
   return (
     <div className="space-y-6 max-w-6xl">
@@ -54,9 +73,20 @@ export default function AdminRentalsPage() {
           <p className="text-gray-400 text-sm mt-1">{total} total rental{total !== 1 ? "s" : ""} across all users</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <button type="button" onClick={downloadPdf} disabled={exporting} className="rounded-xl bg-green-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-green-500 disabled:opacity-50">{exporting ? "Preparing PDF?" : "Download PDF"}</button>
+          <select
+            aria-label="Filter by number type"
+            value={numberType}
+            onChange={(e) => { setNumberType(e.target.value); load(search, statusFilter, dateFrom, dateTo, e.target.value); }}
+            className="bg-[var(--bg-card)] border border-[var(--border-color)] text-[var(--text-primary)] text-sm rounded-xl px-4 py-2.5 focus:outline-none focus:border-green-500"
+          >
+            <option value="">All numbers</option>
+            <option value="usa">USA numbers</option>
+            <option value="global">Global numbers</option>
+          </select>
           <select
             value={statusFilter}
-            onChange={(e) => { setStatusFilter(e.target.value); load(search, e.target.value, dateFrom, dateTo); }}
+            onChange={(e) => { setStatusFilter(e.target.value); load(search, e.target.value, dateFrom, dateTo, numberType); }}
             className="bg-[var(--bg-card)] border border-[var(--border-color)] text-[var(--text-primary)] text-sm rounded-xl px-4 py-2.5 focus:outline-none focus:border-green-500"
           >
             <option value="">All statuses</option>
@@ -69,12 +99,13 @@ export default function AdminRentalsPage() {
           type="text"
           placeholder="Search user, number or service…"
           value={search}
-          onChange={(e) => { setSearch(e.target.value); load(e.target.value, statusFilter, dateFrom, dateTo); }}
+          onChange={(e) => { setSearch(e.target.value); load(e.target.value, statusFilter, dateFrom, dateTo, numberType); }}
           className="bg-[var(--bg-card)] border border-[var(--border-color)] text-[var(--text-primary)] text-sm rounded-xl px-4 py-2.5 placeholder-gray-500 focus:outline-none focus:border-green-500 w-64"
           />
         </div>
       </div>
 
+      {exportError && <p role="alert" className="text-sm text-red-400">{exportError}</p>}
       <div className="flex items-center gap-2 flex-wrap">
         <label className="flex items-center gap-2 text-xs text-gray-400">
           From
@@ -82,7 +113,7 @@ export default function AdminRentalsPage() {
             type="date"
             value={dateFrom}
             max={dateTo || undefined}
-            onChange={(e) => { setDateFrom(e.target.value); load(search, statusFilter, e.target.value, dateTo); }}
+            onChange={(e) => { setDateFrom(e.target.value); load(search, statusFilter, e.target.value, dateTo, numberType); }}
             className="bg-[var(--bg-card)] border border-[var(--border-color)] text-[var(--text-primary)] text-sm rounded-xl px-3 py-2 focus:outline-none focus:border-green-500"
           />
         </label>
@@ -92,13 +123,13 @@ export default function AdminRentalsPage() {
             type="date"
             value={dateTo}
             min={dateFrom || undefined}
-            onChange={(e) => { setDateTo(e.target.value); load(search, statusFilter, dateFrom, e.target.value); }}
+            onChange={(e) => { setDateTo(e.target.value); load(search, statusFilter, dateFrom, e.target.value, numberType); }}
             className="bg-[var(--bg-card)] border border-[var(--border-color)] text-[var(--text-primary)] text-sm rounded-xl px-3 py-2 focus:outline-none focus:border-green-500"
           />
         </label>
         {(dateFrom || dateTo) && (
           <button
-            onClick={() => { setDateFrom(""); setDateTo(""); load(search, statusFilter); }}
+            onClick={() => { setDateFrom(""); setDateTo(""); load(search, statusFilter, "", "", numberType); }}
             className="text-xs text-gray-400 hover:text-red-400 transition-colors px-2 py-2"
           >
             Clear dates
